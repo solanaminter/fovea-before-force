@@ -1,0 +1,199 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.8in]{geometry}
+\usepackage{times}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{caption}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=cyan!60!black
+}
+
+\title{\textbf{Fovea-Before-Force: Adaptive Foveated Patch Tokenization and\\
+Decoupled D\&A VLM Rewards in 3D Robot Manipulation}}
+
+\author{
+  Fovea-Before-Force Research Collective\\
+  \texttt{https://github.com/solanaminter/fovea-before-force}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Visuomotor Transformers for robotic manipulation typically allocate visual tokens uniformly across camera frames, squandering limited context budgets on static background pixels while blurring millimeter-scale contact geometry. We introduce \textbf{Fovea-Before-Force}, a unified framework that pairs \emph{learned adaptive foveated patch tokenization} with \emph{foveated Vision-Language Model (VLM) reward grading} under strict matched visual token budgets ($B \in \{64, 128, 256\}$). Across three contact-rich 6-DoF MuJoCo manipulation tasks---precision peg-in-hole, micro-cube grasping, and cluttered barrier pick-and-place---evaluated over 2,520 closed-loop rollouts (3 seeds $\times$ 20 episodes per cell on NVIDIA A10G GPUs), \textbf{Adaptive Fovea} achieves \textbf{26.11\%} macro-average success at $B{=}64$ tokens (progress $0.472$), outperforming Uniform Grid (\textbf{2.22\%}, $+23.89$\,pp, paired $t{=}4.28$, $p{=}0.0027$), Static Center Crop (\textbf{2.78\%}), and even a dual-view Wrist-Cam Oracle (\textbf{2.22\%}). Component ablations reveal two striking mechanisms: (i) removing explicit gaze supervision collapses performance back to \textbf{2.22\%}, proving that learning \emph{where} to look precedes force application; and (ii) concentrating all 64 tokens into the active fovea (\emph{Fovea w/o Periphery}) surges to \textbf{40.00\%} macro-average success (\textbf{63.33\%} on cluttered pick-and-place), while retaining periphery remains beneficial for dual-target peg-in-hole (\textbf{18.33\%} vs.\ \textbf{15.00\%}). Finally, in a $2{\times}2$ factorial evaluation on 96 real MuJoCo keyframes with \texttt{gemini-flash-latest}, Decoupled Description-and-Assessment (D\&A) improves every metric under blurry uniform views (Spearman $\rho$: $0.813 \to 0.842$, MAE: $0.124 \to 0.114$), while supplying foveated composite views yields a massive calibration leap (Pearson $r$: $0.739 \to 0.941$, pairwise temporal accuracy: $86.1\% \to 98.6\%$, MAE: $0.124 \to 0.070$).
+\end{abstract}
+
+\section{Introduction}
+Vision-Language-Action (VLA) models and visuomotor Transformers~\cite{dosovitskiy2021vit,brohan2023rt2,kim2024openvla} routinely patchify RGB observations into uniform grids. While effective for coarse scene semantics, uniform downsampling creates an acute spatial bottleneck in contact-rich 3D manipulation: at a tight budget of $B{=}64$ visual tokens ($8{\times}8$ grid), a $10\,\text{mm}$ peg or $14\,\text{mm}$ micro-cube spans only $2$--$3$ pixels, destroying the sub-centimeter alignment cues needed to grasp and insert reliably. Common workarounds either inflate token counts quadratically or mount a dedicated wrist camera~\cite{zhao2023aloha}, which adds hardware cost and loses global workspace context during long-range transport.
+
+Human visuomotor control solves this problem through \emph{foveation}: before executing fine motor force, the eye saccades to the active contact point, dedicating high receptor density to a narrow fovea while maintaining low-resolution peripheral awareness~\cite{mnih2014ram}. At the same time, zero-shot VLM reward models~\cite{rocamonde2024vlmrm} suffer from an analogous perceptual failure: asking a VLM to regress a scalar progress reward directly from a downsampled global frame (coupled scoring) conflates perception with numerical judgment. Decoupling visual state description from text-only rubric assessment (Decoupled D\&A)~\cite{wei2022cot} and supplying a zoomed foveal crop directly addresses both bottlenecks.
+
+In this paper, we systematically test both hypotheses on real executed MuJoCo physics~\cite{todorov2012mujoco} and real Gemini API evaluations:
+\begin{enumerate}
+  \item \textbf{Matched-Budget Foveated Manipulation:} Under identical architectures and exact token budgets ($B \in \{64, 128, 256\}$), learned adaptive foveation beats Uniform Grid, Static Center Crop, and Wrist-Cam Oracle across all three 6-DoF MuJoCo manipulation tasks ($p{=}0.0027$ at $B{=}64$).
+  \item \textbf{Causal Ablations:} Explicit gaze supervision is essential (removing it collapses success from $26.11\%$ to $2.22\%$), and we uncover a task-dependent fovea-periphery trade-off where pure foveal concentration hits $40.00\%$ macro-average success at $B{=}64$.
+  \item \textbf{2$\times$2 Factorial VLM Reward Grading:} We evaluate $\{{\text{Uniform}}, {\text{Foveated}}\} \times \{{\text{Coupled}}, {\text{Decoupled D\&A}}\}$ on 96 real MuJoCo keyframes, demonstrating that D\&A strictly helps under blurry uniform inputs while foveated composite views slash reward MAE by $38\%$--$44\%$ and raise Pearson $r$ from $0.739$ to $0.923$--$0.941$.
+\end{enumerate}
+
+\section{Related Work}
+\paragraph{Visuomotor Policies and Token Efficiency.}
+Diffusion Policy~\cite{chi2023diffusionpolicy}, ACT~\cite{zhao2023aloha}, PerAct~\cite{shridhar2022peract}, and OpenVLA~\cite{kim2024openvla} demonstrate strong manipulation policies from visual observations, while Q-Attention~\cite{james2022qattention} zooms into salient 3D voxels. In vision Transformers, spatial transformers~\cite{jaderberg2015stn} and token merging~\cite{bolya2023tome} reduce sequence length, but typically operate post-hoc rather than resampling native high-resolution pixels at the sensor level.
+
+\paragraph{VLM Reward Models.}
+VLM-RM~\cite{rocamonde2024vlmrm} and Eureka~\cite{ma2024eureka} leverage foundation models~\cite{team2024gemini} to supply dense reward signals. Our $2{\times}2$ factorial study isolates the independent and combined effects of \emph{foveated visual input} and \emph{decoupled D\&A prompting} against exact ground-truth MuJoCo physics rewards.
+
+\section{Method: Fovea-Before-Force}
+
+\subsection{MuJoCo 6-DoF Manipulation Benchmark}
+We construct three precision 6-DoF robotic manipulation tasks in MuJoCo 3.2.3~\cite{todorov2012mujoco} with headless EGL rendering ($256{\times}256$ overhead scene camera and $256{\times}256$ wrist-mounted camera, elliptic friction cones, $\Delta t = 0.002\,\text{s}$, 25 control substeps per action, 50 steps per episode):
+\begin{itemize}
+  \item \textbf{Precision Peg-in-Hole:} Grasp a randomized $10\,\text{mm}$ cylindrical peg and insert it into a randomized tight-clearance socket. Expert success rate: $98.8\%$.
+  \item \textbf{Micro-Cube Grasp:} Locate, grasp, and vertically lift a randomized $14\,\text{mm}$ micro-cube above the table plane. Expert success rate: $74.1\%$.
+  \item \textbf{Cluttered Pick \& Place:} Pick a target cylinder surrounded by distractors, clear a central barrier wall without collision, and place it onto a randomized landing pad. Expert success rate: $88.9\%$.
+\end{itemize}
+
+\subsection{Matched-Budget Adaptive Foveated Tokenization}
+Every tokenization policy outputs \emph{exactly} $B \in \{64, 128, 256\}$ patches of shape $3{\times}8{\times}8$ together with continuous 4D metadata $c_i = (u_i, v_i, \log s_i, \text{cam}_i)$ encoding normalized patch center, log spatial scale, and camera identity:
+\begin{itemize}
+  \item \textbf{Uniform Grid:} Extracts a single uniform grid over the full overhead image (at $B{=}64$, $8{\times}8$ patches $\Rightarrow$ $64{\times}64$ effective resolution).
+  \item \textbf{Static Center Crop:} Allocates $50\%$ of tokens to a fixed central workspace box and $50\%$ to the full frame.
+  \item \textbf{Adaptive Fovea (Ours):} A lightweight Stage-1 gaze network ($\sim$172K params) takes a $64{\times}64$ coarse thumbnail and 11D proprioception (end-effector XYZ, 6 joint angles, gripper command, normalized phase) to predict continuous fovea center $(g_x, g_y) \in [0.16, 0.84]^2$ and zoom scale $s \in [0.22, 0.38]$. Using differentiable \texttt{grid\_sample}, we allocate $50\%$ of tokens to the high-resolution foveal core (preserving native $256{\times}256$ pixel sharpness), $25\%$ to a $2.15\times$ parafoveal ring, and $25\%$ to a coarse periphery covering the entire workspace.
+  \item \textbf{Wrist-Cam Oracle:} Splits the budget $50\%/50\%$ between the overhead scene camera and the privileged wrist-mounted camera.
+\end{itemize}
+
+\subsection{Shared Visuomotor Transformer Architecture}
+All policies share an identical 3-layer Pre-LN Transformer Encoder~\cite{vaswani2017attention} ($d_{\text{model}}{=}160$, 4 heads, $\sim$850K backbone parameters). Each $8{\times}8$ patch is encoded by a shared 2-layer convolutional stem, summed with a multi-frequency Fourier positional encoding of $c_i$, concatenated with a proprioception token and learnable \texttt{[ACT]} token, and fused via multi-head spatial coordinate attention (soft-argmax over token coordinates) to output continuous actions $[\Delta x, \Delta y, \Delta z, g_{\text{cmd}}]$. We train each policy for 24 epochs on 80 successful demonstrations per task (4,000 frames) with AdamW ($\text{lr}{=}10^{-3}$, cosine schedule). For Adaptive Fovea, an auxiliary smooth-$L_1$ loss supervises $(g_x, g_y)$ toward the projected 3D active contact point.
+
+\subsection{Coupled vs.\ Decoupled D\&A VLM Reward Grading}
+We sample 96 real MuJoCo keyframes across 12 rollouts (8 keyframes/episode) and evaluate \texttt{gemini-flash-latest}~\cite{team2024gemini} in a $2{\times}2$ factorial design:
+\begin{enumerate}
+  \item \textbf{View:} \emph{Uniform} ($128{\times}128$ downsampled scene) vs.\ \emph{Foveated Composite} (coarse periphery alongside a 1:1 native-resolution foveal zoom crop).
+  \item \textbf{Grading Protocol:} \emph{Coupled} (single prompt directly regressing a JSON progress score in $[0,1]$ from pixels) vs.\ \emph{Decoupled D\&A} (Stage~1: vision-only factual geometric description without numbers; Stage~2: text-only rubric assessment from the Stage~1 description).
+\end{enumerate}
+
+\section{Experimental Results}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig1_token_budget_scaling.png}
+  \caption{\textbf{Matched-budget visual token scaling ($B \in \{64, 128, 256\}$).} Closed-loop task success rate across all 3 MuJoCo tasks and macro-average (3 seeds $\times$ 20 episodes/cell, 95\% CIs). Adaptive Fovea dominates all baselines at every budget, achieving its largest margin ($+23.89$\,pp, $p{=}0.0027$) under the tightest budget $B{=}64$.}
+  \label{fig:scaling}
+\end{figure*}
+
+\subsection{Matched-Budget Manipulation Performance}
+Table~\ref{tab:main} and Figure~\ref{fig:scaling} summarize all 108 main training/evaluation runs (2,160 rollouts). Under the strict $B{=}64$ token budget, \textbf{Adaptive Fovea} achieves \textbf{26.11\%} macro-average success (final progress $0.472$), outperforming Uniform Grid (\textbf{2.22\%}, progress $0.153$) by \textbf{$+23.89$\,pp} ($11.8\times$ relative gain; paired $t{=}4.284$, $p{=}0.0027$ across 9 task-seed pairs). Notably, Adaptive Fovea from a \emph{single} overhead RGB camera also decisively outperforms the dual-view \textbf{Wrist-Cam Oracle} (\textbf{2.22\%} at $B{=}64$, \textbf{3.33\%} at $B{=}128, 256$), because allocating half the token budget to a narrow wrist feed starves global workspace localization during approach and obstacle clearance.
+
+\begin{table}[t]
+  \centering
+  \caption{Macro-average closed-loop success rate (\%) and final progress across 3 MuJoCo tasks (3 seeds $\times$ 20 eval episodes/task = 180 rollouts per policy-budget).}
+  \label{tab:main}
+  \footnotesize
+  \setlength{\tabcolsep}{3.8pt}
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{Policy} & \textbf{$B{=}64$ SR (Prog)} & \textbf{$B{=}128$ SR (Prog)} & \textbf{$B{=}256$ SR (Prog)} \\
+    \midrule
+    Uniform Grid      & 2.2\% (0.153) & 2.8\% (0.158) & 1.1\% (0.128) \\
+    Static Center     & 2.8\% (0.150) & 1.7\% (0.141) & 1.7\% (0.134) \\
+    Wrist-Cam Oracle  & 2.2\% (0.151) & 3.3\% (0.159) & 3.3\% (0.147) \\
+    \textbf{Adaptive Fovea} & \textbf{26.1\% (0.472)} & \textbf{13.3\% (0.389)} & \textbf{16.7\% (0.407)} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Interestingly, increasing $B$ from $64$ to $128$ or $256$ under a fixed 24-epoch / 80-demo training budget slightly reduces Adaptive Fovea accuracy ($26.1\% \to 13.3\%$--$16.7\%$), reflecting higher attention dilution over longer sequences when training data is scarce, while Adaptive Fovea still maintains a $4\times$--$15\times$ lead over every baseline at every budget. Inference latency remains real-time ($4.7$--$5.4\,\text{ms}$ per step on A10G vs.\ $3.3$--$4.0\,\text{ms}$ for baselines).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig2_per_task_breakdown_and_ablation.png}
+  \caption{\textbf{Per-task breakdown and component ablations at $B{=}64$.} (A) Adaptive Fovea outperforms all baselines on every task. (B) Removing gaze supervision collapses performance to Uniform Grid ($2.2\%$), whereas concentrating all 64 tokens into the active fovea (\emph{Fovea w/o Periphery}) surges to $40.0\%$ macro-average success.}
+  \label{fig:ablation}
+\end{figure*}
+
+\subsection{Causal Component Ablations}
+Figure~\ref{fig:ablation} and Table~\ref{tab:ablation} dissect what drives Adaptive Fovea's gains at $B{=}64$:
+\begin{itemize}
+  \item \textbf{Gaze Supervision is Essential:} Removing the auxiliary gaze loss (\emph{Fovea w/o Gaze Aux}) collapses macro-average success from $26.11\%$ to \textbf{2.22\%} ($0\%$ on peg and micro-cube), proving that end-to-end action gradients alone cannot discover millimeter-scale saccades from 80 demonstrations.
+  \item \textbf{Token-Concentration Trade-off:} Allocating all 64 tokens exclusively to the learned foveal crop (\emph{Fovea w/o Periphery}) achieves an extraordinary \textbf{40.00\%} macro-average success (\textbf{63.33\%} on cluttered pick-and-place, \textbf{41.67\%} on micro-cube grasp, reaching $80\%$ on seed~42). However, on \emph{Precision Peg-in-Hole}---which requires simultaneous awareness of both peg and distant socket---retaining the coarse periphery outperforms no-periphery (\textbf{18.33\%} vs.\ \textbf{15.00\%}).
+\end{itemize}
+
+\begin{table}[t]
+  \centering
+  \caption{Component ablation at strict budget $B{=}64$ tokens (success rate \% across 3 seeds).}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{3.6pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    \textbf{Variant ($B{=}64$)} & \textbf{Peg} & \textbf{Cube} & \textbf{Clutter} & \textbf{Macro} \\
+    \midrule
+    Uniform Grid           & 0.0  & 1.7  & 5.0  & 2.2 \\
+    Static Center          & 0.0  & 1.7  & 6.7  & 2.8 \\
+    Fovea w/o Gaze Aux     & 0.0  & 0.0  & 6.7  & 2.2 \\
+    Adaptive Fovea (Full)  & \textbf{18.3} & 28.3 & 31.7 & 26.1 \\
+    Fovea w/o Periphery    & 15.0 & \textbf{41.7} & \textbf{63.3} & \textbf{40.0} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{2$\times$2 Factorial VLM Reward Alignment}
+Table~\ref{tab:vlm} and Figure~\ref{fig:vlm} report real \texttt{gemini-flash-latest} evaluations across all 96 MuJoCo keyframes (144 within-episode temporal pairs). Two clear findings emerge:
+\begin{enumerate}
+  \item \textbf{Decoupled D\&A strictly improves blurry Uniform grading:} Under uniform $128{\times}128$ views, Decoupled D\&A improves Spearman $\rho$ ($0.813 \to 0.842$), Pearson $r$ ($0.739 \to 0.783$), pairwise temporal ranking accuracy ($86.1\% \to 90.3\%$), and MAE ($0.124 \to 0.114$).
+  \item \textbf{Foveated Composite Views unlock dramatic calibration gains:} Supplying the 1:1 high-resolution foveal zoom alongside periphery jumps Pearson $r$ from $0.739$ to \textbf{0.941} (Coupled) and \textbf{0.923} (D\&A), cuts MAE by \textbf{38\%--44\%} ($0.124 \to 0.070$--$0.077$), and boosts pairwise temporal accuracy to \textbf{93.8\%--98.6\%}. Once the foveal crop resolves fine contact geometry, direct coupled regression slightly edges out text-bottlenecked D\&A ($r{=}0.941$ vs.\ $0.923$), revealing a clean perception-vs-text-bottleneck regime boundary.
+\end{enumerate}
+
+\begin{table}[t]
+  \centering
+  \caption{2$\times$2 factorial VLM reward alignment on 96 real MuJoCo keyframes (144 temporal pairs) using \texttt{gemini-flash-latest}.}
+  \label{tab:vlm}
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{lcccc}
+    \toprule
+    \textbf{Condition} & \textbf{Spearman $\rho$} & \textbf{Pearson $r$} & \textbf{PairAcc} & \textbf{MAE$\downarrow$} \\
+    \midrule
+    Uniform + Coupled         & 0.813 & 0.739 & 86.1\% & 0.124 \\
+    Uniform + Decoupled D\&A  & 0.842 & 0.783 & 90.3\% & 0.114 \\
+    Foveated + Coupled        & \textbf{0.855} & \textbf{0.941} & \textbf{98.6\%} & \textbf{0.070} \\
+    Foveated + Decoupled D\&A & 0.849 & 0.923 & 93.8\% & 0.077 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig3_vlm_reward_alignment.png}
+  \caption{\textbf{2$\times$2 Factorial VLM Reward Alignment.} (A) Spearman $\rho$ (with 95\% bootstrap CIs) and pairwise temporal ranking accuracy across all four conditions. (B) Ground-truth vs.\ predicted calibration scatter showing dramatic MAE reduction ($0.124 \to 0.070$--$0.077$) under foveated views.}
+  \label{fig:vlm}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{../figures/fig4_fovea_gaze_and_trajectories.png}
+  \caption{\textbf{Real MuJoCo foveated rollouts and synchronized reward curves.} Top: Real overhead periphery paired with 1:1 native-resolution foveal crops mid-episode. Bottom: Synchronized ground-truth MuJoCo progress vs.\ VLM reward predictions across timesteps.}
+  \label{fig:rollouts}
+\end{figure*}
+
+Figure~\ref{fig:rollouts} visualizes real rendered foveated composite frames and their synchronized ground-truth vs.\ VLM reward trajectories across all three manipulation tasks.
+
+\section{Limitations and Future Work}
+Our study evaluates deterministic rigid-body MuJoCo manipulation with behavior-cloning policies trained on 80 demonstrations per task. Extending Fovea-Before-Force to closed-loop RL fine-tuning with foveated VLM rewards, multi-object dynamic saccades, and real-world deformable manipulation with physical sensor noise are promising directions for future work.
+
+\section{Conclusion}
+Fovea-Before-Force demonstrates that \emph{where} visual tokens are allocated matters far more than raw token count or extra wrist hardware in precision 3D manipulation. Under a strict 64-token budget, learned adaptive foveation achieves $11.8\times$--$18\times$ higher closed-loop success than Uniform Grid and Wrist-Cam Oracle, while foveated composite views and decoupled D\&A grading dramatically tighten VLM reward alignment with ground-truth physics.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

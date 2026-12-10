@@ -1,0 +1,5 @@
+{
+  "buildCommand": "cd blog && npm install && npm run build",
+  "outputDirectory": "blog/dist",
+  "installCommand": "true"
+}
